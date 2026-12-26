@@ -1,5 +1,6 @@
 import { rankJobs } from '../relevance';
-import { useState } from 'react';
+import { novelJobs, parseBoard, booleanQuery } from '../discovery';
+import { useRef, useEffect, useState } from 'react';
 import {
   Bookmark,
   Download,
@@ -45,6 +46,7 @@ const TIER_SEARCH_FILTERS: Array<{ value: EmployerTier | 'all'; label: string }>
   { value: 'top_uk', label: 'Top UK' },
 ];
 
+const PORTALS_KEY='fortunes_discovered_boards_v1';
 const SEEN_HISTORY_KEY = 'fortunes_uk_seen_urls_v1';
 const LAST_SEARCH_KEY = 'fortunes_uk_last_search_v1';
 
@@ -193,6 +195,10 @@ export default function JobSearchView({
   onSendToTestBench,
   onRemoveSavedJob,
 }: JobSearchViewProps) {
+  const searchController=useRef<AbortController|null>(null);
+  useEffect(()=>()=>searchController.current?.abort(),[]);
+  const [extraLinks,setExtraLinks]=useState('');
+  const [discoveryStatus,setDiscoveryStatus]=useState('');
   const initialSnapshot = loadLastSearch();
   const [query, setQuery] = useState(initialSnapshot?.query || 'Software Engineer');
   const [location, setLocation] = useState(initialSnapshot?.location || 'London');
@@ -272,11 +278,13 @@ export default function JobSearchView({
       return;
     }
 
-    if (forceRefresh) {
-      setRefreshing(true);
-    } else {
-      setLoading(true);
-    }
+    searchController.current?.abort();
+    const controller=new AbortController();
+    searchController.current=controller;
+    setDiscoveryStatus('');
+    setEnrichingDates(false);
+    setRefreshing(forceRefresh);
+    setLoading(!forceRefresh);
     setError(null);
     if (!forceRefresh) {
       setActiveTab('results');
@@ -284,6 +292,7 @@ export default function JobSearchView({
 
     try {
       const response = await fetch('/api/search-jobs', {
+        signal:controller.signal,
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -296,6 +305,7 @@ export default function JobSearchView({
         }),
       });
       const payload = await response.json();
+      if(controller.signal.aborted)return;
       if (!response.ok) {
         throw new Error(payload?.error || 'Job search failed.');
       }
@@ -355,6 +365,103 @@ export default function JobSearchView({
         setActiveTab('new');
       }
 
+      // Keep the baseline available while the second request runs. Both background
+      // handlers update this search's snapshot so late dates cannot drop new rows.
+      let currentJobs = orderedJobs;
+      let currentMeta = nextMeta;
+      const persistCurrent = () =>
+        persistLastSearch(q, location, selectedAts, selectedTier, currentJobs, discoveredNew, currentMeta);
+      if (selectedTier === 'all' && ['all', 'workday', 'oracle', 'icims'].includes(selectedAts)) {
+        setDiscoveryStatus('Checking additional employer portals…');
+        const imported = (extraLinks.match(/https:\/\/[^\s<>"\])]+/g) || []).filter((link) => parseBoard(link));
+        let remembered: string[] = [];
+        try {
+          const value = JSON.parse(localStorage.getItem(PORTALS_KEY) || '[]');
+          if (Array.isArray(value)) remembered = value.filter((v) => typeof v === 'string');
+        } catch {
+          /* Browsing without storage still works. */
+        }
+        const links = [...new Set([...imported, ...remembered])].slice(0, 25);
+        fetch('/api/discover-jobs', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            query: q,
+            location,
+            atsFilter: selectedAts,
+            tierFilter: selectedTier,
+            provider,
+            forceRefresh,
+            links,
+          }),
+        })
+          .then(async (r) => {
+            if (!r.ok) throw new Error('Discovery unavailable');
+            const extra = (await r.json()) as {
+              jobs: JobResult[];
+              sourceBreakdown: SourceBreakdownItem[];
+              registered: string[];
+              warnings: string[];
+            };
+            if (controller.signal.aborted) return;
+            const additions = novelJobs(currentJobs, extra.jobs);
+            const counts = new Map<string, number>();
+            for (const job of additions) {
+              const url = job.applyUrl.toLowerCase();
+              if (hasBaseline && !prevUrls.has(url)) discoveredNew.push(url);
+              counts.set(job.company, (counts.get(job.company) || 0) + 1);
+            }
+            currentJobs = [...currentJobs, ...additions];
+            currentMeta = {
+              ...nextMeta,
+              directCount: nextMeta.directCount + additions.length,
+              sourceBreakdown: [
+                ...(nextMeta.sourceBreakdown || []),
+                ...extra.sourceBreakdown.map((s) => ({ ...s, count: counts.get(s.company) || 0 })),
+              ],
+            };
+            const seen = loadSeenMap();
+            seen[key] = {
+              urls: [...new Set([...currentJobs.map((j) => j.applyUrl.toLowerCase()), ...prevUrls])].slice(
+                0,
+                Math.max(400, currentJobs.length),
+              ),
+              lastRefreshedAt: data.searchedAt,
+            };
+            saveSeenMap(seen);
+            setMeta(currentMeta);
+            setResults(currentJobs);
+            setNewUrlSet(new Set(discoveredNew));
+            persistCurrent();
+            if (extra.warnings.length) setWarnings((prev) => [...prev, ...extra.warnings]);
+            const limited = extra.sourceBreakdown.filter((s) => !s.ok).length;
+            setDiscoveryStatus(
+              'Additional portals · ' +
+                additions.length +
+                ' added · ' +
+                (extra.jobs.length - additions.length) +
+                ' already listed · ' +
+                limited +
+                ' limited',
+            );
+            if (extra.registered.length) {
+              try {
+                localStorage.setItem(
+                  PORTALS_KEY,
+                  JSON.stringify([...new Set([...extra.registered, ...remembered])].slice(0, 25)),
+                );
+              } catch {
+                /* optional */
+              }
+            }
+          })
+          .catch(() => {
+            if (!controller.signal.aborted)
+              setDiscoveryStatus('Additional portals unavailable. Original results preserved.');
+          });
+      }
+
       // Enrich real per-job posting dates from sitemap detail pages in the background (cached 24h on server)
       const undatedUrls = orderedJobs
         .filter((j) => !j.postedDateIso && j.applyUrl.startsWith('https://'))
@@ -363,6 +470,7 @@ export default function JobSearchView({
       if (undatedUrls.length > 0) {
         setEnrichingDates(true);
         fetch('/api/enrich-dates', {
+          signal:controller.signal,
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ urls: undatedUrls }),
@@ -374,8 +482,8 @@ export default function JobSearchView({
             } | null) => {
               const dateMap = payload?.dates;
               if (!dateMap || Object.keys(dateMap).length === 0) return;
-              setResults((curr) => {
-                const updated = curr.map((j) => {
+              if(controller.signal.aborted)return;
+              currentJobs = currentJobs.map((j) => {
                   const found = dateMap[j.applyUrl];
                   if (!found) return j;
                   return {
@@ -385,27 +493,19 @@ export default function JobSearchView({
                     closingDate: found.closingDate || j.closingDate,
                   };
                 });
-                persistLastSearch(
-                  q,
-                  location,
-                  selectedAts,
-                  selectedTier,
-                  updated,
-                  discoveredNew,
-                  nextMeta
-                );
-                return updated;
-              });
+              setResults(currentJobs);
+              persistCurrent();
             }
           )
           .catch(() => {
             // Non-blocking background enrichment
           })
           .finally(() => {
-            setEnrichingDates(false);
+            if(!controller.signal.aborted)setEnrichingDates(false);
           });
       }
     } catch (err: unknown) {
+      if(controller.signal.aborted)return;
       setError(err instanceof Error ? err.message : 'Unable to reach job search endpoint.');
       if (!forceRefresh) {
         setResults([]);
@@ -413,8 +513,7 @@ export default function JobSearchView({
         setMeta(null);
       }
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if(!controller.signal.aborted){setLoading(false); setRefreshing(false);}
     }
   };
 
@@ -605,6 +704,25 @@ export default function JobSearchView({
           <span>Reorders results without hiding jobs.</span>
         </label>
 
+        <details className="text-xs text-[#526071]">
+          <summary className="cursor-pointer font-medium text-[#1B365D]">Find more employers with Google</summary>
+          <div className="mt-2 space-y-2">
+            <p>Open a UK search for your current role and location, then paste direct posting links below.</p>
+            <div className="flex flex-wrap gap-3">
+              {['myworkdayjobs.com','myworkdaysite.com','oraclecloud.com','icims.com'].map(domain=>(
+                <a key={domain} target="_blank" rel="noreferrer" className="underline"
+                  href={'https://www.google.com/search?q='+encodeURIComponent(booleanQuery(domain,query,location))}>{domain} ↗</a>
+              ))}
+            </div>
+            <textarea aria-label="Additional employer posting links" rows={2} value={extraLinks}
+              onChange={event=>setExtraLinks(event.target.value)} placeholder="Paste direct posting links, one per line"
+              className="w-full border border-[#E2E6EC] rounded-lg bg-white px-3 py-2" />
+            <p>Choose All Employers and run Search Jobs. Fortunes checks the employer’s current openings and remembers up to 25 additional portal links on this device.</p>
+            {extraLinks.trim() && !extraLinks.split(/\s+/).some(url=>parseBoard(url)) && <p role="alert">Use direct Workday, Oracle HCM or iCIMS posting URLs.</p>}
+            <button type="button" className="underline" onClick={()=>{setExtraLinks('');try{localStorage.removeItem(PORTALS_KEY)}catch{}}}>Forget saved portal links</button>
+          </div>
+        </details>
+
         {/* Tier & ATS segmented filters + quick keyword links */}
         <div className="space-y-2.5 pt-1">
           <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
@@ -757,7 +875,7 @@ export default function JobSearchView({
               </summary>
               <div className="flex flex-wrap gap-x-3 gap-y-1 mt-2">
                 {meta.sourceBreakdown.map((src) => (
-                  <span title={src.error} key={src.company} className={src.ok ? 'text-[#334155]' : 'text-[#9A5B08]'}>
+                  <span title={src.error} key={src.ats+'-'+src.company} className={src.ok ? 'text-[#334155]' : 'text-[#9A5B08]'}>
                     {src.company} <strong className="font-semibold">{src.ok ? src.count : 'limited'}</strong>
                   </span>
                 ))}
@@ -767,6 +885,7 @@ export default function JobSearchView({
         )}
       </div>
 
+      {discoveryStatus && activeTab!=='saved' && <p role="status" className="text-xs text-[#526071]">{discoveryStatus}</p>}
       {/* Results toolbar */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex flex-wrap items-center gap-5 border-b sm:border-b-0 border-[#E2E6EC]">
@@ -824,6 +943,7 @@ export default function JobSearchView({
           {newOnlyJobs.length > 0 && (
             <button
               type="button"
+              disabled={discoveryStatus.startsWith('Checking')}
               onClick={handleResetBaseline}
               className="underline decoration-[#CBD2DC] hover:text-[#111827] whitespace-nowrap"
             >

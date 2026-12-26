@@ -32,6 +32,7 @@ export function extraTasks(
   refresh: boolean,
   h: Helpers,
   signal: AbortSignal,
+  discovery?: { workday: string[][]; oracle: string[][]; icims: string[][] },
 ) {
   const tasks: Task[] = [];
   const allUK = isGB.test(location) || location.toLowerCase() === 'remote';
@@ -41,6 +42,10 @@ export function extraTasks(
   const uk = (place: string) =>
     !/\b(new york|new england|new south wales|united states|australia|canada|ontario)\b/i.test(place) &&
     (country.test(place) ||
+      (discovery &&
+        /\b(derry|londonderry|haywards heath|weybridge|basingstoke|chelmsford|maidstone|maidenhead|watford|peterborough|guildford|swindon|warwick|peterlee|newport|preston|chester|hounslow|high wycombe|dundee|durham|stevenage|brighton|luton|croydon|cambridgeshire|tyne and wear|yorkshire|greater london)\b/i.test(
+          place,
+        )) ||
       h.isUkLocationText(place) ||
       /\b(bury|derby|coventry|leicester|chester|warwick|bradford|exeter|luton|swansea|guildford|norwich|dundee|peterlee|hatfield|uxbridge|sidcup|wakefield|east kilbride|morpeth|heathrow|kingston upon thames|bebington|burton on trent|weybridge|torness|amersham|cheltenham|crawley|woking|bath|brighton|harlow|durham|guildford|windsor)\b/i.test(
         place,
@@ -56,6 +61,7 @@ export function extraTasks(
       },
       method: body ? 'POST' : 'GET',
       body: body ? JSON.stringify(body) : undefined,
+      ...(discovery ? { redirect: 'error' as const } : {}),
       signal: AbortSignal.any([signal, AbortSignal.timeout(6500)]),
     });
     if (!res.ok) throw new Error('HTTP ' + res.status);
@@ -100,14 +106,19 @@ export function extraTasks(
     tasks.push({ company, ats, tier: 'top_uk', run: async () => asJobs(await load(), company, ats, method) });
   }
 
-  for (const [company, cluster, site] of workday)
+  for (const [company, cluster, site] of discovery?.workday ?? workday)
     add(company, 'workday', 'direct_json', async () => {
       const tenant = cluster.split('.')[0];
       const host = 'https://' + cluster + '.myworkdayjobs.com';
       const base =
-        tenant === 'riotinto' ? 'https://wd3.myworkdaysite.com/en-US/recruiting/riotinto' : host + '/en-US';
+        tenant === 'southernwater'
+          ? 'https://wd3.myworkdaysite.com/en-US/recruiting/southernwater'
+          : tenant === 'riotinto'
+            ? 'https://wd3.myworkdaysite.com/en-US/recruiting/riotinto'
+            : host + '/en-US';
       const rows: Row[] = [];
       // Workday accepts at most 20 per page. Use the UK country facet where the tenant offers it.
+      let searchText = query;
       const appliedFacets: Record<string, string[]> = {};
       for (let offset = 0; offset < 80; offset += 20) {
         try {
@@ -116,12 +127,53 @@ export function extraTasks(
               appliedFacets,
               limit: 20,
               offset,
-              searchText: query,
+              searchText,
             }),
           );
+          if (
+            discovery &&
+            offset === 0 &&
+            !data.jobPostings?.length &&
+            !Object.keys(appliedFacets).length &&
+            /\s/.test(query)
+          ) {
+            // Retry the most specific token on employers with exact phrase search.
+            const keyword = query
+              .split(/\s+/)
+              .filter((t) => !/^(senior|junior|lead|graduate|the|and)$/i.test(t))
+              .sort((a, b) => b.length - a.length)[0];
+            if (keyword && keyword !== query) {
+              const retry = JSON.parse(
+                await read(host + '/wday/cxs/' + tenant + '/' + site + '/jobs', {
+                  appliedFacets,
+                  limit: 20,
+                  offset: 0,
+                  searchText: keyword,
+                }),
+              );
+              Object.assign(data, retry);
+              searchText = keyword;
+            }
+          }
           if (!Array.isArray(data.jobPostings)) throw new Error('Missing Workday listings');
           for (const item of data.jobPostings) {
             if (!item.title || !item.externalPath?.startsWith('/job/')) continue;
+            if (
+              discovery &&
+              (item.externalPath.includes('..') ||
+                item.canApply === false ||
+                Date.parse(item.endDate) < Date.now() - 86400000)
+            )
+              continue;
+            if (
+              discovery &&
+              searchText !== query &&
+              !query
+                .toLowerCase()
+                .split(/\s+/)
+                .every((t) => item.title.toLowerCase().includes(t))
+            )
+              continue;
             const city = readable(item.externalPath.split('/')[2] || '');
             const place = item.locationsText || city;
             if (!uk(place + ' ' + city) && !appliedFacets.locationCountry) continue;
@@ -155,7 +207,7 @@ export function extraTasks(
       return rows;
     });
 
-  for (const [company, prefix, site] of oracle)
+  for (const [company, prefix, site] of discovery?.oracle ?? oracle)
     add(company, 'oracle', 'direct_json', async () => {
       const host = 'https://' + prefix + '.oraclecloud.com';
       const rows: Row[] = [];
@@ -177,6 +229,11 @@ export function extraTasks(
           ).items?.[0];
           if (!page) throw new Error('Missing Oracle page');
           for (const r of page.requisitionList ?? []) {
+            if (
+              discovery &&
+              (r.IsExpired === true || Date.parse(r.ExternalPostedEndDate || r.PostingEndDate) < Date.now())
+            )
+              continue;
             const locations = [
               [r.PrimaryLocation, r.PrimaryLocationCountry],
               ...(r.secondaryLocations ?? []).map((s: any) => [s.Name || s.LocationName, s.CountryCode]),
@@ -201,6 +258,42 @@ export function extraTasks(
       }
       return rows;
     });
+  if (discovery) {
+    for (const [company, tenant] of discovery.icims)
+      add(company, 'icims', 'ssr_html', async () => {
+        const host = 'https://' + tenant + '.icims.com';
+        const unique = new Map<string, Row>();
+        for (let page = 1; page <= 3; page++) {
+          try {
+            const params = new URLSearchParams({
+              ss: '1',
+              searchKeyword: query,
+              in_iframe: '1',
+              pr: String(page - 1),
+            });
+            const html = await read(host + '/jobs/search?' + params);
+            if (!/iCIMS_JobsTable|iCIMS_JobTitle|No jobs found/i.test(html))
+              throw new Error('Unreadable career page');
+            const before = unique.size;
+            for (const card of html.split(/<div[^>]+class="[^"]*iCIMS_JobsTable_Job\b/i).slice(1)) {
+              const path = card.match(
+                /href=["'](?:https:\/\/[a-z0-9-]+\.icims\.com)?(\/jobs\/\d+\/[^"'?]+?\/job)\b/i,
+              )?.[1];
+              const place = card.match(/\b(?:UK|GB|United Kingdom)[-, ]+[^<\n]{2,90}/i)?.[0];
+              if (!path || !place || path.includes('..')) continue;
+              const title = readable(path.split('/')[3]);
+              if (matches(title)) unique.set(path, { url: host + path, title, place: readable(place) });
+            }
+            if (before === unique.size || !/next page|>next</i.test(html)) break;
+          } catch (error) {
+            if (!unique.size) throw error;
+            break;
+          }
+        }
+        return [...unique.values()];
+      });
+    return tasks;
+  }
   async function eightfold(host: string, domain: string, pcsx: boolean) {
     const params = new URLSearchParams({
       domain,
