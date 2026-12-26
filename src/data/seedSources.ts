@@ -1,3 +1,4 @@
+import { workday, oracle, careers } from './ftseSources';
 import { AtsType, EmployerSource, EmployerTier, SourceStatus } from '../types';
 
 export const ATS_LABELS: Record<AtsType, string> = {
@@ -26,13 +27,39 @@ export const STATUS_LABELS: Record<SourceStatus, string> = {
 
 export const TIER_LABELS: Record<EmployerTier, string> = {
   fortune500: 'Fortune 500',
-  top_uk: 'Top UK (Non-F500)',
+  top_uk: 'Top UK',
 };
 
 export const EXCLUDED_PLATFORMS = [
   { name: 'Greenhouse', domains: ['greenhouse.io', 'boards.greenhouse.io', 'job-boards.greenhouse.io'] },
   { name: 'Lever', domains: ['lever.co', 'jobs.lever.co'] },
   { name: 'Workable', domains: ['workable.com', 'apply.workable.com'] },
+];
+
+// Registry and live search share tenant and site identifiers.
+function ftseSource(company: string, ats: AtsType, careersUrl: string, tenantOrSite: string): EmployerSource {
+  const host = new URL(careersUrl).hostname;
+  const check = ats === AtsType.WORKDAY || ['NatWest Group', 'Kingfisher', 'Investec', 'Whitbread (Premier Inn)'].includes(company);
+  return {
+    id: 'ftse-' + company.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+    company, tier: 'top_uk', sector: 'FTSE 100', ats, careersUrl,
+    endpointHost: host, tenantOrSite, ukFilterValue: 'United Kingdom',
+    rateLimitRps: 0.5, scheduleHours: 12, enabled: true,
+    status: check ? SourceStatus.VERIFY_IDS : SourceStatus.READY,
+    notes: check ? 'Live search configured. Availability depends on the employer portal.' :
+      'Fortunes checks this employer directly for UK vacancies.',
+    updatedAt: '2026-12-26',
+  };
+}
+
+const ftseAdditions: EmployerSource[] = [
+  ...workday.map(([company, cluster, site]) => ftseSource(company, AtsType.WORKDAY,
+    'https://' + cluster + '.myworkdayjobs.com/' + site, cluster.split('.')[0] + '/' + site)),
+  ...oracle.map(([company, prefix, site]) => ftseSource(company, AtsType.ORACLE,
+    'https://' + prefix + '.oraclecloud.com/hcmUI/CandidateExperience/en/sites/' + site + '/jobs', site)),
+  ftseSource('HSBC', AtsType.SUCCESSFACTORS, 'https://portal.careers.hsbc.com/careers', 'hsbc.com'),
+  ...careers.map(([company, path, , ats]) => ftseSource(company,
+    (ats || 'playwright') as AtsType, 'https://' + path, new URL('https://' + path).pathname)),
 ];
 
 export const INITIAL_SOURCES: EmployerSource[] = [
@@ -1539,6 +1566,7 @@ export const INITIAL_SOURCES: EmployerSource[] = [
     notes: 'Always append in_iframe=1 so iCIMS returns clean server-rendered HTML without outer chrome.',
     updatedAt: '2026-12-25T09:00:00Z',
   },
+  ...ftseAdditions,
 ];
 
 export interface SampleJobDescription {

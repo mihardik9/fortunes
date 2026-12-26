@@ -1,3 +1,4 @@
+import { extraTasks } from './ftse.js';
 import 'dotenv/config';
 import express, { type Request, type Response } from 'express';
 import path from 'path';
@@ -328,7 +329,7 @@ function safeExtractJsonArray(text: string): Array<Record<string, unknown>> {
 
 type EmployerTier = 'fortune500' | 'top_uk';
 
-interface ServerJobResult {
+export interface ServerJobResult {
   id: string;
   title: string;
   company: string;
@@ -2919,6 +2920,31 @@ app.post('/api/search-jobs', async (req: Request, res: Response) => {
     }
   })();
 
+  // Preserve every original task and merge additional rows only after existing jobs and Gemini.
+  // Give the existing Workday queue priority to avoid competing with its tenants.
+  const deadline = AbortSignal.timeout(42000);
+  const extras = tierFilter === 'fortune500' ? [] : extraTasks(query, location, forceRefresh, {
+    matchesKeyword, isUkLocationText, stripHtml, normalizeDateToIso, userAgent: BROWSER_UA,
+  }, deadline).filter(t => atsFilter === 'all' || atsFilter === t.ats);
+  const extraOutcomes = new Map<typeof extras[number], PromiseSettledResult<ServerJobResult[]>>();
+  async function runExtraPool(pool: typeof extras, concurrency: number) {
+    const queue = pool.values();
+    await Promise.all(Array.from({ length: Math.min(pool.length, concurrency) }, async () => {
+      for (const task of queue) {
+        if (deadline.aborted) break;
+        try {
+          extraOutcomes.set(task, { status: 'fulfilled', value: await task.run() });
+        } catch (reason) {
+          extraOutcomes.set(task, { status: 'rejected', reason });
+        }
+      }
+    }));
+  }
+  const extraRun = Promise.all([
+    runExtraPool(extras.filter(t => t.ats !== 'workday'), 9),
+    runWorkday.then(() => runExtraPool(extras.filter(t => t.ats === 'workday'), 3)),
+  ]);
+
   await Promise.all([runFast, runEightfold, runWorkday]);
   const seenUrls = new Set<string>();
 
@@ -3009,6 +3035,27 @@ app.post('/api/search-jobs', async (req: Request, res: Response) => {
     }
   } else if (requestedProvider === 'gemini' && !process.env.GEMINI_API_KEY) {
     warnings.push('Gemini key is not configured. Showing direct live enterprise portal results.');
+  }
+
+  await extraRun;
+  for (const t of extras) {
+    const result = extraOutcomes.get(t);
+    const source = {company:t.company, tier:t.tier, ats:t.ats};
+    if (result?.status !== 'fulfilled') {
+      const error = result?.status === 'rejected' ? String(result.reason) : 'Search time limit reached';
+      sourceBreakdown.push({...source, ok:false, count:0, error});
+      continue;
+    }
+    let count = 0;
+    for (const job of result.value) {
+      const key = job.applyUrl.toLowerCase();
+      if (seenUrls.has(key) || isExcludedUrl(job.applyUrl)) continue;
+      seenUrls.add(key);
+      jobs.push(job);
+      directCount++;
+      count++;
+    }
+    sourceBreakdown.push({...source, ok:true, count});
   }
 
   // Interleave results across employers so Amazon doesn't monopolize the top of the list

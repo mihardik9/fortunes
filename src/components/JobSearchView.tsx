@@ -31,18 +31,18 @@ interface JobSearchViewProps {
 
 const ATS_SEARCH_FILTERS: Array<{ value: AtsType | 'all'; label: string }> = [
   { value: 'all', label: 'All Non-API' },
-  { value: AtsType.WORKDAY, label: 'Workday (16)' },
-  { value: AtsType.ORACLE, label: 'Oracle HCM (5)' },
-  { value: AtsType.PLAYWRIGHT, label: 'Alt Portals (41)' },
-  { value: AtsType.AMAZON, label: 'Amazon (3)' },
-  { value: AtsType.SUCCESSFACTORS, label: 'SuccessFactors (21)' },
+  { value: AtsType.WORKDAY, label: 'Workday' },
+  { value: AtsType.ORACLE, label: 'Oracle HCM' },
+  { value: AtsType.PLAYWRIGHT, label: 'Alt Portals' },
+  { value: AtsType.AMAZON, label: 'Amazon' },
+  { value: AtsType.SUCCESSFACTORS, label: 'SuccessFactors' },
   { value: AtsType.ICIMS, label: 'iCIMS' },
 ];
 
 const TIER_SEARCH_FILTERS: Array<{ value: EmployerTier | 'all'; label: string }> = [
-  { value: 'all', label: 'All Employers (86)' },
-  { value: 'fortune500', label: 'Fortune 500 (32)' },
-  { value: 'top_uk', label: 'Top UK Non-F500 (54)' },
+  { value: 'all', label: 'All Employers' },
+  { value: 'fortune500', label: 'Fortune 500' },
+  { value: 'top_uk', label: 'Top UK' },
 ];
 
 const SEEN_HISTORY_KEY = 'fortunes_uk_seen_urls_v1';
@@ -325,10 +325,10 @@ export default function JobSearchView({
             ]
           : data.jobs;
 
-      // Update seen URLs baseline (retain up to 400 URLs per search signature)
+      // Keep every current URL even when a broad search returns more than 400 jobs.
       const mergedSeen = Array.from(
-        new Set([...prevUrls, ...data.jobs.map((j) => j.applyUrl.toLowerCase())])
-      ).slice(-400);
+        new Set([...data.jobs.map((j) => j.applyUrl.toLowerCase()), ...prevUrls])
+      ).slice(0, Math.max(400, data.jobs.length));
       seenMap[key] = { urls: mergedSeen, lastRefreshedAt: data.searchedAt };
       saveSeenMap(seenMap);
 
@@ -511,7 +511,7 @@ export default function JobSearchView({
           <div>
             <h2 className="text-base font-semibold text-[#111827]">Find Live UK Enterprise Jobs</h2>
             <p className="mt-1 text-sm text-[#526071]">
-              Queries 86 live non-API UK enterprise feeds — Workday JSON (16), SuccessFactors XML Sitemaps (21 incl. EY, Wipro &amp; Atos), SmartRecruiters JSON (13 incl. Eurofins), Eightfold PCSX / GraphQL (10 incl. Microsoft, HP &amp; banks), Phenom JSON API (8 incl. NTT DATA, Thales, DHL &amp; Mastercard), Oracle Cloud HCM REST (5), Enterprise XML Sitemaps (5: Barclays, BDO, Ryanair, ARM &amp; Cognizant), Amazon Jobs JSON (3), Official XML / RSS APIs (3: Google, NHS &amp; JLR), Avature SSR HTML (Deloitte), and Netflix REST v2. Excludes Greenhouse, Lever, and Workable.
+              Search employer career sites including Workday, Oracle HCM and SuccessFactors. Greenhouse, Lever and Workable are excluded.
             </p>
           </div>
           <div className="flex items-center gap-0.5 p-1 bg-[#EAECEF] rounded-lg shrink-0 self-start">
@@ -751,22 +751,18 @@ export default function JobSearchView({
 
         {meta?.sourceBreakdown && meta.sourceBreakdown.length > 0 && (
           <div className="pt-3 border-t border-[#E2E6EC] flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#526071] tabular-nums">
-            <span className="font-medium text-[#334155]">Live sources queried:</span>
-            {meta.sourceBreakdown.map((src, idx) => (
-              <span key={src.company} className="inline-flex items-center gap-1.5">
-                {idx > 0 && (
-                  <span aria-hidden="true" className="text-[#CBD2DC]">
-                    ·
+            <details className="w-full">
+              <summary className="cursor-pointer font-medium text-[#334155]">
+                Employer sources ({meta.sourceBreakdown.length}) · {meta.sourceBreakdown.filter(s => !s.ok).length} limited
+              </summary>
+              <div className="flex flex-wrap gap-x-3 gap-y-1 mt-2">
+                {meta.sourceBreakdown.map((src) => (
+                  <span title={src.error} key={src.company} className={src.ok ? 'text-[#334155]' : 'text-[#9A5B08]'}>
+                    {src.company} <strong className="font-semibold">{src.ok ? src.count : 'limited'}</strong>
                   </span>
-                )}
-                <span className={src.ok ? 'text-[#334155]' : 'text-[#9A5B08]'}>
-                  {src.company}:{' '}
-                  <strong className="font-semibold text-[#111827]">
-                    {src.ok ? src.count : 'limited'}
-                  </strong>
-                </span>
-              </span>
-            ))}
+                ))}
+              </div>
+            </details>
           </div>
         )}
       </div>
@@ -876,7 +872,7 @@ export default function JobSearchView({
                 ? 'Click Refresh tomorrow (or anytime) to bypass cached sitemaps and surface newly added roles here automatically.'
                 : meta
                 ? 'Try broadening your keyword, choosing United Kingdom as the location, or switching ATS filter to All Non-API.'
-                : 'Enter a role and UK city above, then click Search Jobs to pull live postings across 86 non-API UK enterprise feeds.'}
+                : 'Enter a role and UK city above, then click Search Jobs to pull live postings from UK employers.'}
             </p>
           </div>
         ) : (
