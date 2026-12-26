@@ -1,3 +1,4 @@
+import { rankJobs } from '../relevance';
 import { useState } from 'react';
 import {
   Bookmark,
@@ -122,7 +123,7 @@ function formatRefreshTime(iso: string): string {
 }
 
 type DateFilter = 'all' | '1d' | '7d' | '30d';
-type SortMode = 'balanced' | 'newest';
+type SortMode = 'relevance' | 'balanced' | 'newest';
 
 const DATE_FILTER_OPTIONS: Array<{ value: DateFilter; label: string }> = [
   { value: 'all', label: 'Any time' },
@@ -161,7 +162,9 @@ function isWithinDateFilter(iso: string | undefined, filter: DateFilter): boolea
 
 const QUICK_QUERIES = [
   'Software Engineer',
+  'DevOps',
   'Data Analyst',
+  'Data Engineer',
   'Product Manager',
   'Cyber Security',
   'Risk Analyst',
@@ -199,7 +202,9 @@ export default function JobSearchView({
   );
   const [provider, setProvider] = useState<AiProvider>('groq');
   const [dateFilter, setDateFilter] = useState<DateFilter>('all');
-  const [sortMode, setSortMode] = useState<SortMode>('balanced');
+  const [sortMode, setSortMode] = useState<SortMode>('relevance');
+  const [resultQuery, setResultQuery] = useState(query);
+  const [skills, setSkills] = useState('');
   const [enrichingDates, setEnrichingDates] = useState(false);
   const [activeTab, setActiveTab] = useState<'results' | 'new' | 'saved'>('results');
   const [loading, setLoading] = useState(false);
@@ -337,6 +342,7 @@ export default function JobSearchView({
         cacheBypassed: data.cacheBypassed,
       };
 
+      setResultQuery(q);
       setResults(orderedJobs);
       setNewUrlSet(new Set(discoveredNew));
       setLastRefreshedAt(data.searchedAt);
@@ -440,7 +446,9 @@ export default function JobSearchView({
         return bTime - aTime;
       });
     }
-    return filtered;
+    return activeTab !== 'saved' && sortMode === 'relevance'
+      ? rankJobs(filtered, resultQuery, skills)
+      : filtered;
   };
 
   const newOnlyJobs = results.filter((j) => newUrlSet.has(j.applyUrl.toLowerCase()));
@@ -582,6 +590,21 @@ export default function JobSearchView({
           </button>
         </form>
 
+        <label className="flex flex-wrap items-center gap-2 text-xs text-[#526071]">
+          <span className="font-medium text-[#111827]">Prioritise skills</span>
+          <input
+            value={skills}
+            onChange={(event) => {
+              setSkills(event.target.value);
+              setSortMode('relevance');
+              if (activeTab === 'saved') setActiveTab('results');
+            }}
+            placeholder="Java, SQL, Terraform…"
+            className="w-full sm:w-56 px-3 py-2 text-sm bg-white border border-[#E2E6EC] rounded-lg text-[#111827]"
+          />
+          <span>Reorders results without hiding jobs.</span>
+        </label>
+
         {/* Tier & ATS segmented filters + quick keyword links */}
         <div className="space-y-2.5 pt-1">
           <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
@@ -672,11 +695,24 @@ export default function JobSearchView({
               </div>
 
               <div className="flex items-center gap-0.5 p-1 bg-[#EAECEF] rounded-lg w-fit">
+                {activeTab !== 'saved' && (
+                  <button
+                    type="button"
+                    onClick={() => setSortMode('relevance')}
+                    className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                      sortMode === 'relevance'
+                        ? 'bg-white text-[#111827] shadow-xs'
+                        : 'text-[#526071] hover:text-[#111827]'
+                    }`}
+                  >
+                    Relevance
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setSortMode('balanced')}
                   className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                    sortMode === 'balanced'
+                    sortMode === 'balanced' || (activeTab === 'saved' && sortMode === 'relevance')
                       ? 'bg-white text-[#111827] shadow-xs'
                       : 'text-[#526071] hover:text-[#111827]'
                   }`}
