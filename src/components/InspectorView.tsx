@@ -157,7 +157,7 @@ export default function InspectorView({ onAddToRegistry }: InspectorViewProps) {
         <div className="border border-[#E2E6EC] bg-white rounded-lg p-6 space-y-3">
           <h3 className="text-sm font-semibold text-[#111827]">Excluded API-Supported Boards</h3>
           <p className="text-xs text-[#526071] leading-relaxed">
-            PortalKit blocks these platforms automatically so your scraping pipeline focuses strictly on non-API enterprise boards.
+            Fortunes blocks these platforms automatically so your scraping pipeline focuses strictly on non-API enterprise boards.
           </p>
           <ul className="divide-y divide-[#E2E6EC] text-xs">
             {EXCLUDED_PLATFORMS.map((p) => (

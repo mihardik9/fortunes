@@ -44,8 +44,8 @@ const TIER_SEARCH_FILTERS: Array<{ value: EmployerTier | 'all'; label: string }>
   { value: 'top_uk', label: 'Top UK Non-F500 (54)' },
 ];
 
-const SEEN_HISTORY_KEY = 'portalkit_uk_seen_urls_v1';
-const LAST_SEARCH_KEY = 'portalkit_uk_last_search_v1';
+const SEEN_HISTORY_KEY = 'fortunes_uk_seen_urls_v1';
+const LAST_SEARCH_KEY = 'fortunes_uk_last_search_v1';
 
 interface SeenBucket {
   urls: string[];

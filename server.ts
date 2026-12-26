@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import express, { Request, Response } from 'express';
+import express, { type Request, type Response } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
@@ -3186,11 +3186,13 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`PortalKit server listening on http://localhost:${PORT}`);
+    console.log(`Fortunes server listening on http://localhost:${PORT}`);
   });
 }
 
-startServer().catch((err) => {
+export default app;
+
+if (!process.env.VERCEL) startServer().catch((err) => {
   console.error('Failed to start server:', err);
   process.exit(1);
 });

@@ -17,9 +17,9 @@ import TestBenchView from './components/TestBenchView';
 import { INITIAL_SOURCES } from './data/seedSources';
 import { AppView, EmployerSource, JobResult, NormalizationRun } from './types';
 
-const SOURCES_STORAGE_KEY = 'portalkit_uk_sources_v1';
-const RUNS_STORAGE_KEY = 'portalkit_uk_runs_v1';
-const SAVED_JOBS_STORAGE_KEY = 'portalkit_uk_saved_jobs_v1';
+const SOURCES_STORAGE_KEY = 'fortunes_uk_sources_v1';
+const RUNS_STORAGE_KEY = 'fortunes_uk_runs_v1';
+const SAVED_JOBS_STORAGE_KEY = 'fortunes_uk_saved_jobs_v1';
 
 const NAV_ITEMS: Array<{
   id: AppView;
@@ -228,7 +228,7 @@ export default function App() {
       <aside className="hidden md:flex md:w-[248px] md:shrink-0 bg-white border-r border-[#E2E6EC] flex-col sticky top-0 h-screen">
         <div className="h-16 px-6 flex items-center border-b border-[#E2E6EC]">
           <span className="font-display text-lg font-bold tracking-tight text-[#1B365D] whitespace-nowrap">
-            PortalKit
+            Fortunes
           </span>
         </div>
 
@@ -278,7 +278,7 @@ export default function App() {
           <aside className="relative w-64 bg-white h-full border-r border-[#E2E6EC] flex flex-col shadow-xl">
             <div className="h-16 px-5 flex items-center justify-between border-b border-[#E2E6EC]">
               <span className="font-display text-lg font-bold tracking-tight text-[#1B365D]">
-                PortalKit
+                Fortunes
               </span>
               <button
                 type="button"
